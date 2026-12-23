@@ -51,18 +51,44 @@ original observation time. An unavailable board, a missing listing or a 404
 cannot establish closure. Only explicit closed status marks a job closed.
 Fresh includes successful revalidation. Cached means within TTL.
 
-Each source ID encodes source, board and native posting ID, with canonical
-URL as the fallback. Adding or changing a requisition leaves this ID intact.
-A newly supplied native ID replaces a URL fallback. Provenance retains the
-individual source IDs and original requisition evidence. Conflicting
-requisitions stay separate even when they share a source ID. Keep those
-rows for review instead of indexing results by ID alone.
+## Tracking and reconciliation
 
-For multiple boards pass combined job lists to deduplicate with consistent
-employer names set via employer. An equal employer and requisition, or a
-matching canonical URL without conflicting requisitions, supports merging.
-The first source ID in sorted order represents the group and may change
-across snapshots as aliases appear or disappear.
+Pass combined snapshots to `deduplicate` with a consistent, unique employer
+namespace via `employer`. Reassess after combining. Use the returned
+`tracking_id` for group comparison. The representative `id` can change as
+mirrors come and go. Each immutable source alias in `provenance` retains
+its source/board/native ID (canonical URL fallback), URL and original
+requisition evidence.
+
+Tracking keys are JSON arrays prefixed with v1 and case-folded employer.
+
+- Confirmed groups use the req tag and exact employer requisition ID,
+  independent of the representative, aliases and observed status.
+- Provisional groups use the url tag, canonical URL and case-folded title.
+  A unique compatible requisition at that URL can absorb a mirror within
+  a snapshot. Shared pages with competing titles or same-board IDs keep
+  provisional rows separate with the ambiguous tag, URL, source ID and
+  folded title. Conflicts require review.
+- Distinct requisitions remain separate even with identical source IDs.
+  Conflicting status observations become unknown.
+
+For a future authorized consumer, call `reconcile(previous, current)` with
+two complete deduplicated lists. It returns decisions in current order and
+performs no writes. Supply accumulated provenance in previous. Compare
+tracking keys, source aliases and employer-scoped canonical URLs.
+
+- `continue` requires a unique one-to-one exact key with no identity
+  conflict, unknown status or stale data. Retain all historical aliases
+  when adding new observations.
+- `review` blocks automatic linking or creation. Resolve splits, merges,
+  late or missing requisitions and changed keys manually. After a confirmed
+  link preserve the old key as history and union the original aliases.
+- `unseen` means no shared evidence. Verify before creating a record.
+  If all identifiers change together the engine cannot infer continuity.
+  Missing rows imply no closure. No decision authorizes an application.
+
+This assumes a stable employer namespace and no reuse of requisition IDs.
+No persistent store or cross-run uniqueness guarantee is provided.
 
 Filters label each row match, exclude or review without dropping evidence.
 A match covers only requested checks. Role uses a literal title phrase.

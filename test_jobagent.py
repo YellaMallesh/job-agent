@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from discovery import assess, deduplicate, normalize
+from discovery import assess, deduplicate, normalize, reconcile
 from jobagent import discover, main
 
 URL = "https://example.test/job/1"
@@ -274,3 +274,64 @@ class BoardFixtures(unittest.TestCase):
                     dict(GH, id=4, absolute_url=URL+"b", requisition_id=None))
         result = deduplicate(group + more)
         self.assertTrue(all(j.get("requisition_conflict") for j in result))
+
+
+class Tracking(unittest.TestCase):
+    def test_conflict_unique_and_order_independent(self):
+        rows = jobs(GH, dict(GH, requisition_id="R2"))
+        groups = deduplicate(rows)
+        self.assertEqual(groups, deduplicate(reversed(rows)))
+        self.assertEqual(len({j["tracking_id"] for j in groups}), 2)
+        self.assertEqual(len({j["id"] for j in groups}), 1)
+        self.assertTrue(all(d["action"] == "review" for d in reconcile([], groups)))
+
+    def test_confirmed_across_boards(self):
+        lever = normalize("lever", "demo", [dict(LEVER, requisitionId="R1",
+                          hostedUrl=URL+"b", descriptionPlain=GH["content"],
+                          categories={"location": "Remote - US"})], "now")
+        first = deduplicate(lever)
+        combined = deduplicate(lever + jobs(GH))
+        last = deduplicate(jobs(GH))
+        self.assertNotEqual(first[0]["id"], combined[0]["id"])
+        self.assertEqual(first[0]["tracking_id"], last[0]["tracking_id"])
+        self.assertEqual({a["url"] for a in combined[0]["provenance"]}, {URL, URL+"b"})
+        self.assertEqual(reconcile(first, combined)[0]["action"], "continue")
+        self.assertEqual(reconcile(combined, last)[0]["action"], "continue")
+
+    def test_fallback_to_native_and_late_requisition(self):
+        fallback = deduplicate(jobs(dict(GH, id=None, requisition_id=None)))
+        native = deduplicate(jobs(dict(GH, requisition_id=None)))
+        confirmed = deduplicate(jobs(GH))
+        self.assertNotEqual(fallback[0]["id"], native[0]["id"])
+        self.assertEqual(reconcile(fallback, native)[0]["action"], "continue")
+        decision, = reconcile(native, confirmed)
+        self.assertEqual(decision["action"], "review")
+        self.assertEqual(decision["candidates"], [native[0]["tracking_id"]])
+        self.assertNotEqual(decision["tracking_id"], native[0]["tracking_id"])
+
+    def test_ambiguous_reconciliation_both_directions(self):
+        old = deduplicate(jobs(dict(GH, requisition_id=None)))
+        split = deduplicate(jobs(GH, dict(GH, id=2, requisition_id="R2")))
+        self.assertEqual(len(split), 2)
+        self.assertEqual(reconcile(split, old)[0]["action"], "review")
+        self.assertEqual([d["action"] for d in reconcile(old, split)], ["review", "review"])
+
+    def test_shared_landing_page_and_distinct_openings(self):
+        row = dict(GH, requisition_id=None)
+        groups = deduplicate(jobs(row, dict(row, id=2), dict(row, id=3, title="Researcher")))
+        self.assertEqual(len({j["tracking_id"] for j in groups}), 3)
+        self.assertTrue(all(assess(j, role="AI") == "review" for j in groups))
+        distinct = deduplicate(jobs(row, dict(row, id=2, absolute_url=URL+"b")))
+        self.assertEqual(len(distinct), 2)
+        self.assertEqual(reconcile(distinct[:1], distinct[1:])[0]["action"], "unseen")
+
+    def test_status_is_not_identity(self):
+        group, = deduplicate(jobs(GH, dict(GH, status="closed")))
+        self.assertEqual(group["observed_status"], "unknown")
+        self.assertEqual(assess(group, role="AI"), "review")
+
+    def test_same_source_different_urls(self):
+        row = dict(GH, requisition_id=None)
+        groups = deduplicate(jobs(row, dict(row, absolute_url=URL+"b")))
+        self.assertEqual(len(groups), 2)
+        self.assertTrue(all(j["alias_conflict"] for j in groups))

@@ -181,21 +181,47 @@ def deduplicate(jobs):
     """Group on strong evidence. Do not bridge conflicting requisitions."""
     groups = {}
     known = {}
+    native = {}
+    titles = {}
     jobs = list(jobs)
     for job in jobs:
-        if job["requisition_id"]:
-            known.setdefault((job["employer"].casefold(), job["url"]), set()).add(job["requisition_id"])
-    for job in sorted(jobs, key=lambda j: (j["id"], j["requisition_id"] or "")):
+        employer = job["employer"].casefold()
+        for alias in job["provenance"]:
+            url_key = (employer, alias["url"])
+            titles.setdefault(url_key, set()).add(job["title"].casefold())
+            if job["requisition_id"]:
+                known.setdefault(url_key, set()).add(job["requisition_id"])
+            source, board, _ = json.loads(alias["id"])
+            native.setdefault((url_key, source, board), set()).add(alias["id"])
+
+    # Shared landing pages can represent distinct openings on a single board.
+    ambiguous = {key for (key, _, _), ids in native.items() if len(ids) > 1}
+    ambiguous.update(key for key, names in titles.items() if len(names) > 1)
+    for job in sorted(jobs, key=lambda j: (j["id"], j["requisition_id"] or "",
+                                           j["url"], j["title"], j["observed_status"])):
+        employer = job["employer"].casefold()
+        url_key = (employer, job["url"])
         req = job["requisition_id"]
-        candidates = known.get((job["employer"].casefold(), job["url"]), set())
-        if not req and len(candidates) == 1:
+        candidates = known.get(url_key, set())
+        if not req and len(candidates) == 1 and url_key not in ambiguous:
             req = next(iter(candidates))
-        key = (job["employer"].casefold(), job["observed_status"],
-               ("req", req) if req else ("url", job["url"]))
+        if req:
+            identity = ["req", req]
+        elif url_key in ambiguous:
+            identity = ["ambiguous", job["url"], job["id"], job["title"].casefold()]
+        else:
+            identity = ["url", job["url"], job["title"].casefold()]
+        key = json.dumps(["v1", employer, *identity], separators=(",", ":"))
         if key not in groups:
-            groups[key] = dict(job, requisition_id=req, provenance=list(job["provenance"]))
+            groups[key] = dict(job, tracking_id=key, requisition_id=req,
+                               provenance=list(job["provenance"]))
         else:
             group = groups[key]
+            if group["observed_status"] != job["observed_status"]:
+                group["observed_status"] = "unknown"
+                group["alias_conflict"] = True
+            if job.get("stale"):
+                group["stale"] = True
             if job.get("requisition_conflict"):
                 group["requisition_conflict"] = True
             if job.get("alias_conflict") or job.get("location_conflict") or any(
@@ -207,7 +233,55 @@ def deduplicate(jobs):
             for alias in job["provenance"]:
                 if alias not in group["provenance"]:
                     group["provenance"].append(alias)
+        if url_key in ambiguous:
+            groups[key]["alias_conflict"] = True
+    # A source alias must not silently point to multiple tracking groups.
+    owners = {}
+    for key, group in groups.items():
+        group.pop("filter", None)  # Reassess after combining evidence.
+        for alias in group["provenance"]:
+            owner = owners.setdefault(alias["id"], key)
+            if owner != key:
+                groups[owner]["alias_conflict"] = group["alias_conflict"] = True
     return flag_conflicts(list(groups.values()))
+
+
+def reconcile(previous, current):
+    """Suggest exact continuations only. No writes, promotions or alias deletion."""
+    previous, current = list(previous), list(current)
+
+    def evidence(job):
+        yield ("key", job["tracking_id"])
+        for alias in job["provenance"]:
+            yield ("source", alias["id"])
+            yield ("url", job["employer"].casefold(), alias["url"])
+
+    def blocked(job):
+        return (job.get("requisition_conflict") or job.get("alias_conflict")
+                or job.get("stale") or job["observed_status"] == "unknown")
+
+    index = {}
+    for i, old in enumerate(previous):
+        for token in evidence(old):
+            index.setdefault(token, set()).add(i)
+    candidates = [{i for token in evidence(job) for i in index.get(token, ())}
+                  for job in current]
+    counts = [0] * len(previous)
+    for hits in candidates:
+        for i in hits:
+            counts[i] += 1
+
+    decisions = []
+    for job, hits in zip(current, candidates):
+        action = "review" if hits or blocked(job) else "unseen"
+        if len(hits) == 1 and not blocked(job):
+            i = next(iter(hits))
+            old = previous[i]
+            if counts[i] == 1 and not blocked(old) and old["tracking_id"] == job["tracking_id"]:
+                action = "continue"
+        decisions.append(dict(tracking_id=job["tracking_id"], action=action,
+                              candidates=sorted(previous[i]["tracking_id"] for i in hits)))
+    return decisions
 
 
 def decimal_years(value):
