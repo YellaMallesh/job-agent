@@ -17,7 +17,7 @@ These examples use placeholder board slugs. Replace one with the employer's
 public board identifier. Each command can contact the corresponding ATS.
 
 ```sh
-python3 -m jobagent greenhouse example --role 'AI Engineer' --location US --years 3
+python3 -m jobagent greenhouse example --role 'AI Engineer' --location US --years 1.3
 python3 -m jobagent lever example --ttl 3600 --employer Example
 python3 -m jobagent ashby example --no-cache --retries 0
 ```
@@ -51,20 +51,31 @@ original observation time. An unavailable board, a missing listing or a 404
 cannot establish closure. Only explicit closed status marks a job closed.
 Fresh includes successful revalidation. Cached means within TTL.
 
-IDs encode source, board, native posting ID (canonical URL fallback) and
-available requisition ID. For multiple boards pass combined job lists to
-deduplicate with consistent employer names set via employer. An equal
-employer and requisition, or matching canonical URL without conflicting
-requisitions, supports merging. Provenance retains aliases. Conflicts and
-unconfirmed title similarities require manual review. The representative
-record can change when new aliases appear or a requisition becomes known.
+Each source ID encodes source, board and native posting ID, with canonical
+URL as the fallback. Adding or changing a requisition leaves this ID intact.
+A newly supplied native ID replaces a URL fallback. Provenance retains the
+individual source IDs and original requisition evidence. Conflicting
+requisitions stay separate even when they share a source ID. Keep those
+rows for review instead of indexing results by ID alone.
+
+For multiple boards pass combined job lists to deduplicate with consistent
+employer names set via employer. An equal employer and requisition, or a
+matching canonical URL without conflicting requisitions, supports merging.
+The first source ID in sorted order represents the group and may change
+across snapshots as aliases appear or disappear.
 
 Filters label each row match, exclude or review without dropping evidence.
 A match covers only requested checks. Role uses a literal title phrase.
-Location compares explicit labels and simple remote restrictions. Only
-two-letter uppercase country comparisons can exclude. Experience recognizes
-a single explicit “minimum of N years of experience” or “at least N years
-of experience”. Missing evidence needs review. Check original descriptions
+Location compares explicit labels and recognizes simple remote restrictions
+for India, the US and Canada. Unknown restrictions need review. Missing
+status on a public listing defaults to listed. Explicit unknown status and
+stale data require review.
+
+Pass finite nonnegative decimal years to --years or assess(job, years=1.3).
+A single standalone requirement such as “1–3 years of experience” or
+“at least 1.5 years of experience” supports comparison. Below the lower
+bound is excluded. Above a stated range, multiple requirements, optional
+wording and ambiguous evidence need review. Check original descriptions
 for other constraints, conflicting mirrors and geographic nuances. This is
 not an eligibility decision. Board snapshots can be incomplete. There is
 no pagination, historical closure inference, scheduling or application flow.

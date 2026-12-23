@@ -2,6 +2,7 @@
 import html
 import json
 import re
+from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 BOARDS = {
@@ -55,7 +56,7 @@ def normalize(source, board, payload, retrieved, employer=None):
     jobs = []
     for row in objects(rows):
         if source == "greenhouse":
-            location = row.get("location") or {}
+            location = row.get("location", {})
             if not isinstance(location, dict):
                 raise ValueError("invalid location")
             places = [location.get("name")]
@@ -83,11 +84,18 @@ def normalize(source, board, payload, retrieved, employer=None):
         locations = list(dict.fromkeys(filter(None, map(string, places))))
         countries = []
         for place in locations:
-            match = re.fullmatch(r"remote\s*(?:[-–,:]\s*|\()([a-zA-Z .]+)\)?", place, re.I)
+            match = re.fullmatch(r"remote\s*(?:[-–,:]\s*|\()([a-zA-Z .]+?)\)?(?: only)?", place, re.I)
             if match:
                 countries.append(match[1].strip())
         explicit = re.findall(r"\bremote\s*[-:,]?\s*([A-Za-z ]{2,30}) only\b",
                               description, re.I)
+        if not explicit and (countries or row.get("isRemote") is True or
+                             any(place.lower() == "remote" for place in locations) or
+                             string(row.get("workplaceType")).lower() == "remote"):
+            explicit = re.findall(r"\b(US|USA|United States|India|Canada)[ -]only\b", description, re.I)
+        conflict = bool(explicit and countries and
+                        {COUNTRIES.get(c.casefold()) for c in countries} !=
+                        {COUNTRIES.get(c.casefold()) for c in explicit})
         if explicit:
             countries = explicit
         if len(locations) > 1 and not explicit and len(countries) != len(locations):
@@ -100,8 +108,11 @@ def normalize(source, board, payload, retrieved, employer=None):
         for value in timestamps.values():
             identifier(value)
         key = [source, board, posting or link]
-        if req:
-            key.append(req)
+        status = string(row.get("status", "listed")).lower()
+        if status == "open":
+            status = "listed"
+        if status not in {"listed", "closed"}:
+            status = "unknown"
         stable = json.dumps(key, separators=(",", ":"))
         jobs.append(dict(
             id=stable, source=source, board=board, posting_id=posting,
@@ -110,9 +121,9 @@ def normalize(source, board, payload, retrieved, employer=None):
             workplace=string(row.get("workplaceType")) or
                       ("remote" if row.get("isRemote") is True else None),
             description=description, source_timestamps=timestamps,
-            observed_status="closed" if row.get("status") == "closed" else "listed",
+            observed_status=status, location_conflict=conflict,
             retrieved_at=retrieved,
-            provenance=[dict(id=stable, endpoint=url, url=link, retrieved_at=retrieved)]))
+            provenance=[dict(id=stable, requisition_id=req, endpoint=url, url=link, retrieved_at=retrieved)]))
     return jobs
 
 
@@ -124,7 +135,7 @@ def deduplicate(jobs):
     for job in jobs:
         if job["requisition_id"]:
             known.setdefault((job["employer"].casefold(), job["url"]), set()).add(job["requisition_id"])
-    for job in sorted(jobs, key=lambda j: j["id"]):
+    for job in sorted(jobs, key=lambda j: (j["id"], j["requisition_id"] or "")):
         req = job["requisition_id"]
         candidates = known.get((job["employer"].casefold(), job["url"]), set())
         if not req and len(candidates) == 1:
@@ -135,6 +146,9 @@ def deduplicate(jobs):
             groups[key] = dict(job, requisition_id=req, provenance=list(job["provenance"]))
         else:
             group = groups[key]
+            if job.get("alias_conflict") or job.get("location_conflict") or any(
+                    group[k] != job[k] for k in ("title", "description", "remote_country_restrictions")):
+                group["alias_conflict"] = True
             for field in ("locations", "remote_country_restrictions"):
                 merged = list(dict.fromkeys((group[field] or []) + (job[field] or [])))
                 group[field] = merged or group[field]
@@ -142,6 +156,41 @@ def deduplicate(jobs):
                 if alias not in group["provenance"]:
                     group["provenance"].append(alias)
     return list(groups.values())
+
+
+def decimal_years(value):
+    try:
+        years = Decimal(str(value))
+    except InvalidOperation:
+        raise ValueError("expected decimal years") from None
+    if not years.is_finite() or years < 0:
+        raise ValueError("expected finite nonnegative years")
+    return years
+
+
+NUMBER = r"\d+(?:\.\d+)?"
+EXPERIENCE = re.compile(
+    rf"(?:required:\s*)?(?:(?:minimum of|at least)\s+({NUMBER})\+?"
+    rf"|({NUMBER})\s*(?:[-–—]|to)\s*({NUMBER})|({NUMBER})\+)"
+    r"\s+years?\s+of\s+experience(?:\s+required)?[.!]?", re.I)
+
+
+def experience_fit(description, years):
+    clauses = re.split(r"[\n;]+|(?<=[.!])\s+", description)
+    evidence = [c.strip() for c in clauses if re.search(r"\b(?:years?|yrs?)\b", c, re.I)]
+    match = EXPERIENCE.fullmatch(evidence[0]) if len(evidence) == 1 else None
+    if not match:
+        return None
+    minimum, low, high, plus = match.groups()
+    if low:
+        if Decimal(low) > Decimal(high) or years > Decimal(high):
+            return None
+        return years >= Decimal(low)
+    return years >= Decimal(minimum or plus)
+
+
+COUNTRIES = {"us": "US", "usa": "US", "united states": "US", "india": "IN",
+             "in": "IN", "ca": "CA", "canada": "CA"}
 
 
 def assess(job, role=None, location=None, years=None):
@@ -154,14 +203,17 @@ def assess(job, role=None, location=None, years=None):
         restrictions = job["remote_country_restrictions"]
         places = restrictions or job["locations"]
         checks["location"] = True if target in map(str.casefold, places) else None
-        # Compare only unambiguous country codes. Free-text regions need review.
-        if restrictions and re.fullmatch("[A-Z]{2}", location) and all(
-                re.fullmatch("[A-Z]{2}", country) for country in restrictions):
-            checks["location"] = location in restrictions
+        if restrictions:
+            allowed = {COUNTRIES.get(c.casefold().removesuffix(" only")) for c in restrictions}
+            checks["location"] = None
+            if target in COUNTRIES and None not in allowed:
+                checks["location"] = COUNTRIES[target] in allowed
+        if job.get("location_conflict") or target in {"unknown", "n/a", "unspecified"}:
+            checks["location"] = None
     if years is not None:
-        minima = re.findall(r"\b(?:at least|minimum of)\s+(\d+)\+?\s+years? of experience\b",
-                            job["description"], re.I)
-        checks["experience"] = years >= int(minima[0]) if len(minima) == 1 else None
+        checks["experience"] = experience_fit(job["description"], decimal_years(years))
+    if job.get("alias_conflict") or job.get("stale") or job["observed_status"] == "unknown":
+        return "review"
     if job["observed_status"] == "closed" or False in checks.values():
         return "exclude"
     return "review" if not checks or None in checks.values() else "match"

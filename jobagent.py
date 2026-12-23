@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from discovery import BOARDS, assess, deduplicate, endpoint, normalize
+from discovery import BOARDS, assess, decimal_years, deduplicate, endpoint, normalize
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -81,11 +81,14 @@ def discover(source, board, *, employer=None, cache=None, ttl=3600, retries=2, t
     if path and path.exists():
         try:
             record = json.loads(path.read_text())
+            if type(record["time"]) not in (float, int) or record["time"] > time.time():
+                raise ValueError("invalid cache time")
             jobs = parse(record)
             headers = {k: string for k, string in record["headers"].items()
-                       if k in {"If-None-Match", "If-Modified-Since"} and isinstance(string, str)}
+                       if k in {"If-None-Match", "If-Modified-Since"} and isinstance(string, str)
+                       and string.isascii() and string.isprintable() and string}
             saved = record
-        except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError, OSError):
             jobs = []
     if saved and 0 <= time.time() - saved["time"] < ttl:
         return dict(state="cached", http=None, jobs=jobs)
@@ -104,6 +107,8 @@ def discover(source, board, *, employer=None, cache=None, ttl=3600, retries=2, t
     else:
         error = f"HTTP {status}" if isinstance(status, int) else status
     if error:
+        for job in jobs:
+            job["stale"] = True
         denied = status in {401, 403, 407}
         return dict(state="stale" if saved and not denied else "unavailable",
                     http=status, error=error, jobs=[] if denied else jobs)
@@ -126,7 +131,7 @@ def main(argv=None):
     parser.add_argument("--retries", type=int, choices=range(3), default=2)
     parser.add_argument("--role")
     parser.add_argument("--location")
-    parser.add_argument("--years", type=int)
+    parser.add_argument("--years", type=decimal_years)
     args = parser.parse_args(argv)
     try:
         result = discover(args.source, args.board, employer=args.employer,
@@ -135,8 +140,7 @@ def main(argv=None):
     except (ValueError, OSError):
         result = dict(state="unavailable", error="invalid board or local cache error", jobs=[])
     for job in result["jobs"]:
-        job["filter"] = ("review" if result["state"] == "stale" else
-                         assess(job, args.role, args.location, args.years))
+        job["filter"] = assess(job, args.role, args.location, args.years)
     print(json.dumps(result))
     return int("error" in result)
 

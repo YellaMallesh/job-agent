@@ -2,7 +2,8 @@ import io
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
+from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError
 
@@ -45,7 +46,7 @@ class Schema(unittest.TestCase):
         self.assertEqual(assess(job, location="CA"), "exclude")
         self.assertEqual(assess(job, years=2), "exclude")
         self.assertEqual(assess(job, role="QA"), "exclude")
-        self.assertEqual(assess(job, location="Canada"), "review")
+        self.assertEqual(assess(job, location="Canada"), "exclude")
 
     def test_unknown(self):
         job = normalize("ashby", "demo", {"jobs": [ASHBY]}, "now")[0]
@@ -118,6 +119,7 @@ class Client(unittest.TestCase):
             result = self.run_board(event)
             self.assertEqual(result["state"], "stale")
             self.assertEqual(result["jobs"][0]["observed_status"], "listed")
+            self.assertEqual(assess(result["jobs"][0], role="AI"), "review")
         self.assertEqual(self.run_board(error(403))["jobs"], [])
 
     def test_cli(self):
@@ -126,9 +128,115 @@ class Client(unittest.TestCase):
             self.assertEqual(main(["greenhouse", "demo", "--no-cache", "--role", "AI"]), 0)
         self.assertEqual(json.loads(output.getvalue())["jobs"][0]["filter"], "match")
 
+    def test_fractional_cli(self):
+        row = dict(GH, content="1–3 years of experience")
+        self.open.side_effect = [Response(json.dumps({"jobs": [row]}).encode())]
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(main(["greenhouse", "demo", "--no-cache", "--years", "1.3"]), 0)
+        self.assertEqual(json.loads(output.getvalue())["jobs"][0]["filter"], "match")
+
+    def test_invalid_years(self):
+        for value in ("-1", "NaN", "Infinity", "bad"):
+            with self.assertRaises(ValueError):
+                assess(jobs(GH)[0], years=value)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main(["greenhouse", "demo", "--years", value])
+        self.open.assert_not_called()
+
+    def test_bad_status_preserves_snapshot(self):
+        self.run_board(ok())
+        path = Path(self.cache, "greenhouse", "demo.json")
+        previous = path.read_bytes()
+        result = self.run_board(Response(json.dumps({"jobs": [dict(GH, status=[])]}).encode()))
+        self.assertEqual(result["state"], "stale")
+        self.assertEqual(path.read_bytes(), previous)
+
+    def test_corrupt_cache_and_unsolicited_304(self):
+        self.run_board(ok())
+        path = Path(self.cache, "greenhouse", "demo.json")
+        path.write_text("[]")
+        self.assertEqual(self.run_board(error(304))["state"], "unavailable")
+        self.assertEqual(self.run_board(ok())["state"], "fresh")
+
+
 class AliasTests(unittest.TestCase):
     def test_missing_requisition(self):
         mirror = normalize("lever", "demo", [LEVER], "now")
         self.assertEqual(len(deduplicate(jobs(GH) + mirror)), 1)
         conflict = jobs(GH, dict(GH, requisition_id="R2"))
         self.assertEqual(len(deduplicate(conflict + mirror)), 3)
+
+    def test_metadata_changes(self):
+        for native in (1, None):
+            rows = jobs(*(dict(GH, id=native, requisition_id=r) for r in (None, "X", "Y")))
+            self.assertEqual(len({j["id"] for j in rows}), 1)
+            self.assertEqual({j["requisition_id"] for j in deduplicate(rows)}, {None, "X", "Y"})
+
+    def test_alias_evidence(self):
+        rows = jobs(GH, dict(GH, id=2, absolute_url=URL+"b"))
+        group, = deduplicate(rows)
+        self.assertEqual({a["id"] for a in group["provenance"]}, {j["id"] for j in rows})
+        self.assertTrue(all(a["requisition_id"] == "R1" for a in group["provenance"]))
+
+
+class BoardFixtures(unittest.TestCase):
+    def test_greenhouse(self):
+        row = dict(GH, company_name="Example", updated_at="2025-01-01T00:00:00Z",
+                   content="&lt;p&gt;At least 1.5 years of experience&lt;/p&gt;",
+                   departments=[{"name": "Research"}], offices=[{"name": "Remote"}])
+        job, = normalize("greenhouse", "demo", {"jobs": [row], "meta": {"total": 1}}, "now")
+        self.assertEqual(job["employer"], "Example")
+        self.assertEqual(job["source_timestamps"]["updated_at"], row["updated_at"])
+        self.assertEqual(assess(job, years=1.3), "exclude")
+
+    def test_lever(self):
+        row = dict(LEVER, createdAt=1700000000000, workplaceType="remote",
+                   categories={"location": "Remote - India", "team": "Research",
+                               "allLocations": ["Remote - India"], "commitment": "Full-time"},
+                   descriptionPlain="1–3 years of experience", lists=[], additionalPlain="")
+        job, = normalize("lever", "demo", [row], "now")
+        self.assertEqual(job["locations"], ["Remote - India"])
+        self.assertEqual(assess(job, location="India", years=1.3), "match")
+        self.assertEqual(assess(job, location="US"), "exclude")
+
+    def test_ashby(self):
+        row = dict(ASHBY, isListed=True, location="Remote", secondaryLocations=[],
+                   department="Research", employmentType="FullTime", workplaceType="Remote",
+                   publishedAt="2025-01-01T00:00:00Z", descriptionPlain="US-only remote role.")
+        payload = {"jobs": [row, dict(row, id="B", isListed=False)], "apiVersion": "1"}
+        job, = normalize("ashby", "demo", payload, "now")
+        self.assertEqual(job["posting_id"], "A")
+        self.assertEqual(assess(job, location="India"), "exclude")
+        self.assertEqual(assess(job, location="US"), "match")
+        unknown, = normalize("ashby", "demo", {"jobs": [ASHBY]}, "now")
+        self.assertEqual(assess(unknown, location="India"), "review")
+
+    def test_bad_fields(self):
+        for source, payload in [
+                ("greenhouse", {"jobs": [dict(GH, location=[])]}),
+                ("lever", [dict(LEVER, categories={"allLocations": "unknown"})]),
+                ("ashby", {"jobs": [dict(ASHBY, isListed="false")]})]:
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                normalize(source, "demo", payload, "now")
+
+    def test_unknown_status(self):
+        for status in ("pending", None, "unknown"):
+            self.assertEqual(assess(jobs(dict(GH, status=status))[0], role="AI"), "review")
+
+    def test_decimal_requirements(self):
+        for phrase, expected in [
+                ("Minimum of 1.3 years of experience", "match"),
+                ("At least 2 years of experience", "exclude"),
+                ("1.5–3 years of experience", "exclude"),
+                ("1-3 years of experience", "match"),
+                ("1 to 3 years of experience preferred", "review"),
+                ("3–1 years of experience", "review"),
+                ("1–3 years of experience or equivalent", "review"),
+                ("1+ years of experience. At least 2 years of experience.", "review")]:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(assess(jobs(dict(GH, content=phrase))[0], years=1.3), expected)
+
+    def test_conflicting_location(self):
+        job, = jobs(dict(GH, content="Remote India only"))
+        self.assertEqual(assess(job, location="India"), "review")
+        self.assertEqual(assess(job, location="US"), "review")
