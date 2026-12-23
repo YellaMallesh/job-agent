@@ -2,6 +2,7 @@
 import html
 import json
 import re
+from html.parser import HTMLParser
 from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -45,6 +46,55 @@ def objects(rows):
     return rows
 
 
+class ListText(HTMLParser):
+    """Extract visible Lever list text without loading linked resources."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"li", "p", "div", "br", "ul", "ol"}:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        self.handle_starttag(tag, ())
+
+    def handle_data(self, data):
+        if self.cdata_elem not in {"script", "style"}:
+            self.parts.append(data)
+
+
+def lever_description(row):
+    parts = [string(row.get("descriptionPlain"))]
+    for section in objects(row.get("lists", [])):
+        for field in ("text", "content"):
+            parser = ListText()
+            parser.feed(string(section.get(field)))
+            parser.close()
+            parts.extend(line.strip() for line in "".join(parser.parts).splitlines())
+    parts.append(string(row.get("additionalPlain")))
+    return "\n".join(filter(None, parts))
+
+
+def flag_conflicts(rows):
+    """Check every alias, including those hidden by earlier grouping."""
+    def keys(job):
+        for alias in job["provenance"]:
+            yield alias["id"]
+            yield (job["employer"].casefold(), alias["url"])
+
+    evidence = {}
+    for job in rows:
+        if job["requisition_id"]:
+            for key in keys(job):
+                evidence.setdefault(key, set()).add(job["requisition_id"])
+    for job in rows:
+        if any(len(evidence.get(key, ())) > 1 for key in keys(job)):
+            job["requisition_conflict"] = True
+    return rows
+
+
 def normalize(source, board, payload, retrieved, employer=None):
     url = endpoint(source, board)
     if source == "lever":
@@ -69,7 +119,7 @@ def normalize(source, board, payload, retrieved, employer=None):
                 raise ValueError("invalid categories")
             places = [categories.get("location"), *categories.get("allLocations", [])]
             title, link = row.get("text"), row.get("hostedUrl")
-            description = string(row.get("descriptionPlain"))
+            description = lever_description(row)
             req = row.get("requisitionId")
         else:
             if type(row.get("isListed", True)) is not bool:
@@ -124,7 +174,7 @@ def normalize(source, board, payload, retrieved, employer=None):
             observed_status=status, location_conflict=conflict,
             retrieved_at=retrieved,
             provenance=[dict(id=stable, requisition_id=req, endpoint=url, url=link, retrieved_at=retrieved)]))
-    return jobs
+    return flag_conflicts(jobs)
 
 
 def deduplicate(jobs):
@@ -146,6 +196,8 @@ def deduplicate(jobs):
             groups[key] = dict(job, requisition_id=req, provenance=list(job["provenance"]))
         else:
             group = groups[key]
+            if job.get("requisition_conflict"):
+                group["requisition_conflict"] = True
             if job.get("alias_conflict") or job.get("location_conflict") or any(
                     group[k] != job[k] for k in ("title", "description", "remote_country_restrictions")):
                 group["alias_conflict"] = True
@@ -155,7 +207,7 @@ def deduplicate(jobs):
             for alias in job["provenance"]:
                 if alias not in group["provenance"]:
                     group["provenance"].append(alias)
-    return list(groups.values())
+    return flag_conflicts(list(groups.values()))
 
 
 def decimal_years(value):
@@ -212,7 +264,8 @@ def assess(job, role=None, location=None, years=None):
             checks["location"] = None
     if years is not None:
         checks["experience"] = experience_fit(job["description"], decimal_years(years))
-    if job.get("alias_conflict") or job.get("stale") or job["observed_status"] == "unknown":
+    if (job.get("requisition_conflict") or job.get("alias_conflict") or
+            job.get("stale") or job["observed_status"] == "unknown"):
         return "review"
     if job["observed_status"] == "closed" or False in checks.values():
         return "exclude"

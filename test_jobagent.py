@@ -240,3 +240,37 @@ class BoardFixtures(unittest.TestCase):
         job, = jobs(dict(GH, content="Remote India only"))
         self.assertEqual(assess(job, location="India"), "review")
         self.assertEqual(assess(job, location="US"), "review")
+
+    def test_lever_sections(self):
+        row = dict(LEVER, descriptionPlain="Build models.",
+                   lists=[{"text": "<b>Skills &amp; experience</b>",
+                           "content": "<li>Python</li><li>At least <b>1</b> year of experience</li>"}],
+                   additionalPlain="Minimum of 4 years of experience")
+        job, = normalize("lever", "demo", [row], "now")
+        self.assertEqual(job["description"].splitlines(), [
+            "Build models.", "Skills & experience", "Python",
+            "At least 1 year of experience", "Minimum of 4 years of experience"])
+        self.assertEqual(assess(job, years=1.3), "review")
+
+    def test_lever_extra_evidence(self):
+        for extra in ({"lists": [{"content": "<li>5+ years of experience</li>"}]},
+                      {"additionalPlain": "5+ years of experience"}):
+            row = dict(LEVER, descriptionPlain="1–3 years of experience", **extra)
+            job, = normalize("lever", "demo", [row], "now")
+            self.assertEqual(assess(job, years=1.3), "review")
+
+    def test_incompatible_requisitions(self):
+        for other in (dict(GH, absolute_url=URL+"b"), dict(GH, id=2, absolute_url=URL+"?gh_src=x")):
+            rows = jobs(GH, dict(other, requisition_id="R2"))
+            for result in (rows, deduplicate(rows)):
+                self.assertEqual(len(result), 2)
+                for job in result:
+                    self.assertTrue(job["requisition_conflict"])
+                    self.assertEqual(assess(job, role="AI"), "review")
+
+    def test_conflict_across_aliases(self):
+        group = deduplicate(jobs(GH, dict(GH, id=2, absolute_url=URL+"b")))
+        more = jobs(dict(GH, id=3, absolute_url=URL+"b", requisition_id="R2"),
+                    dict(GH, id=4, absolute_url=URL+"b", requisition_id=None))
+        result = deduplicate(group + more)
+        self.assertTrue(all(j.get("requisition_conflict") for j in result))
