@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from discovery import deduplicate, normalize
-from offline import classify, intake, main, plan, reconcile
+from offline import classify, evaluate, intake, main, plan, reconcile
 
 
 URL = "https://www.linkedin.com/jobs/view/123"
@@ -34,8 +34,10 @@ class Offline(unittest.TestCase):
             self.assertEqual(main(), 0)
             data = json.loads(out.getvalue())
         self.assertEqual(len(data["boards"]), 1)
-        self.assertEqual([j["provenance"][0]["channel"] for j in data["jobs"]], ["candidate", "alert"])
-        self.assertEqual([d["action"] for d in data["decisions"]], ["review"] * 2)
+        self.assertEqual([j["provenance"][0]["channel"] for j in data["jobs"][1:]], ["candidate", "alert"])
+        self.assertEqual([d["action"] for d in data["decisions"]], ["unseen", "blocked", "review"])
+        self.assertEqual([d["classification"]["outcome"] for d in data["decisions"]],
+                         ["match", "review", "review"])
 
     def test_bad_urls(self):
         for url in [URL + "/apply", URL + "#x", URL + "?next=evil", URL + "?trk=%xx",
@@ -118,3 +120,64 @@ class Offline(unittest.TestCase):
                                        ("R2", "1", "review"), (None, "1", "review")]:
             self.assertEqual(reconcile([snapshot()], [snapshot(req, posting)], [])[0]["action"], expected)
         self.assertEqual(reconcile([snapshot(None)], [snapshot()], [])[0]["action"], "review")
+
+    def test_description_only(self):
+        evidence = dict(description="Example", platform="linkedin", employer="Synthetic")
+        job = intake(evidence)
+        for field in ("url", "posting_id", "retrieved_at", "requisition_id"):
+            self.assertIsNone(job[field])
+        self.assertEqual(intake(dict(reversed(list(evidence.items()))))["id"], job["id"])
+        for change in [dict(channel="alert"), dict(employer="Other"), dict(platform="naukri")]:
+            self.assertNotEqual(intake(dict(evidence, **change))["id"], job["id"])
+        decisions = reconcile([], [job, job], [])
+        self.assertEqual([d["action"] for d in decisions], ["review", "review"])
+        self.assertEqual(reconcile([], [job], [intake(dict(description="Other"))])[0]["action"], "review")
+        self.assertEqual(classify(job, "Engineer", 1, verified=True)["outcome"], "review")
+
+    def test_invalid_intake(self):
+        for row in [{}, {"title": "Example"}, {"description": " "},
+                    dict(platform="lever", description="Example"),
+                    dict(url=URL, platform="naukri"), dict(description="Example", verified=True)]:
+            with self.assertRaises(ValueError):
+                intake(row)
+
+    def test_trust_boundary(self):
+        with open("example.json") as stream:
+            data = json.load(stream)
+        row = data["current"][0]
+        for change in [dict(verified=False), dict(stale=True), dict(mandatory=None),
+                       dict(remote_country_restrictions=["India", "US"]),
+                       dict(remote_country_restrictions=["APAC"]),
+                       dict(description="1–3 years of experience. Degree mandatory."),
+                       dict(description="1–3 years of experience. Remote except India.")]:
+            result = evaluate(dict(data, current=[dict(row, **change)]))
+            self.assertEqual(result["decisions"][0]["classification"]["outcome"], "review")
+        for change in [dict(current=[dict(row, source="linkedin")]),
+                       dict(observations=[row]), dict(observations=[dict(url=URL)] * 201),
+                       dict(criteria=dict(role="Engineer", years=1, verified=True))]:
+            with self.assertRaises(ValueError):
+                evaluate(dict(data, **change))
+
+    def test_pilot_ceiling(self):
+        boards = [dict(BOARD, board=f"b{i}", evidence_url=f"https://jobs.lever.co/b{i}")
+                  for i in range(5)]
+        chosen = plan(boards, "Engineer", 1, 99, 99)
+        self.assertEqual(len(chosen), 3)
+        self.assertTrue(all(board["retries"] == 0 for board in chosen))
+
+    def test_snapshot_namespace_and_freshness(self):
+        with self.assertRaises(ValueError):
+            plan([dict(BOARD, snapshots=[dict(snapshot(), employer="Other")])], "Engineer", 1, 1, 1)
+        for change in [dict(stale=True), dict(conflict=True), dict(verified=False)]:
+            board = dict(BOARD, snapshots=[dict(snapshot(), **change)])
+            self.assertEqual(plan([board], "Engineer", 1, 1, 1)[0]["score"], 0)
+        fresh = dict(snapshot(), board="fresh", verified=True, stale=False)
+        boards = [dict(BOARD, snapshots=[snapshot()]),
+                  dict(BOARD, board="fresh", evidence_url="https://jobs.lever.co/fresh", snapshots=[fresh])]
+        self.assertEqual(plan(boards, "Engineer", 1, 1, 1)[0]["board"], "fresh")
+
+    def test_late_uncertain_hold(self):
+        old = snapshot(None)
+        old["provenance"] += supplied()["provenance"]
+        held, = reconcile([old], [snapshot()], [dict(supplied(), submission="uncertain")])
+        self.assertEqual(held["action"], "blocked")

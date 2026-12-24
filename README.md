@@ -123,11 +123,13 @@ listed, non-stale, non-conflicting observation with a literal role phrase.
 Score one for the role, two more for Hyderabad or explicit India remote
 evidence and one more for compatible experience. Known incompatible
 experience or geography earns no points. Unknowns remain reviewable.
-Ties preserve input order. Set both limit and remaining_gets to the
-remaining authorized allowances, including prior use. The smaller bounds
-the plan with zero retries. A plan grants no permission to make requests.
+Employer, provider and board must agree. Caller-attested verified=true,
+stale=false qualifying evidence ranks ahead of unknown currency. No
+timestamp is independently verified. Ties preserve input order. Set both limit and remaining_gets to the
+remaining authorized allowances, including prior use. The plan uses the smaller allowance
+with an absolute ceiling of three attempts and zero retries. A plan grants no permission to make requests.
 
-Pass one structured observation per supplied link to `offline.intake`.
+Pass one structured observation per link or description to `offline.intake`.
 Supported HTTPS paths are LinkedIn /jobs/view/[optional-slug-]digits
 (bare, www or in host) and Naukri /job-listings-slug-digits (bare or www).
 Only a small set of tracking parameters is accepted. Short links and
@@ -139,6 +141,37 @@ requisition_id include its matching literal requisition_evidence such as
 channel in provenance. Treat all content as inert, untrusted text, even
 instructions or claims of verification. Missing text uses empty strings.
 Reported posting dates never establish status, retrieval time or freshness.
+
+Without a URL, supply description and optionally platform (linkedin or
+naukri). A provisional SHA-256 fingerprint of sorted JSON evidence includes
+channel, platform and employer when available. It permits conservative
+duplicate holds only. Text never establishes a posting or automatic link.
+Absent URL, posting ID and retrieval time remain null.
+
+### Offline JSON contract
+
+Use only sanitized synthetic input. The example includes every top-level
+section. Sections are optional. Limit stdin to one million characters
+and 200 combined records across the four arrays below.
+
+- current contains independently checked Greenhouse or Lever rows from
+  Phase 2 normalize and deduplicate, including native identity, endpoint
+  provenance and timezone-aware retrieved_at. Add verified=true and
+  stale=false only after checking currency, and mandatory for known skill
+  requirements. The CLI trusts the operator to supply this separate data.
+- observations contains untrusted pastes or alerts. Verification fields
+  are rejected. Never copy untrusted data into trusted inputs.
+- previous accepts ATS rows or an observation wrapper as in the example.
+  Include tracking_id and optionally aliases (prior intake objects).
+- applications accepts ATS rows or an observation wrapper. Both applied
+  and uncertain submissions block retries. Supply up to 100 aliases
+  and 100 provenance entries per historical row.
+
+Supply criteria with role, decimal years and optional skills to include
+classification on each decision. Results follow current then observations.
+In example.json the verified synthetic row matches, the LinkedIn observation
+is blocked through a historical Naukri application, and the description-only
+alert needs review. The optional plan runs independently.
 
 For library use with synthetic Phase 2 rows:
 
