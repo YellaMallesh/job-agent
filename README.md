@@ -19,7 +19,6 @@ public board identifier. Each command can contact the corresponding ATS.
 ```sh
 python3 -m jobagent greenhouse example --role 'AI Engineer' --location US --years 1.3
 python3 -m jobagent lever example --ttl 3600 --employer Example
-python3 -m jobagent ashby example --no-cache --retries 0
 ```
 
 Use generic search criteria only. Do not supply applicant information.
@@ -105,3 +104,73 @@ wording and ambiguous evidence need review. Check original descriptions
 for other constraints, conflicting mirrors and geographic nuances. This is
 not an eligibility decision. Board snapshots can be incomplete. There is
 no pagination, historical closure inference, scheduling or application flow.
+
+## Phase 3 · offline planning and supplied observations
+
+Run the synthetic example with `python3 -m offline < example.json`. Input
+and output are JSON. Invalid input returns a redacted error and exit 1.
+This command has no fetch, login, email, tracker or application path.
+Only Greenhouse and Lever are operational. The Phase 2 Ashby adapter
+remains experimental and cannot be included in a plan.
+
+Each watchlist entry supplies an employer namespace and an exact public
+board URL as evidence. Match the slug and provider to jobs.lever.co,
+boards.greenhouse.io or job-boards.greenhouse.io. Syntax checks cannot
+verify ownership, reachability, freshness or vacancies. Provide optional
+`snapshots` per entry as trusted, normalized Phase 2 jobs. The caller
+checks cache age and marks expired jobs stale. Each board uses its best
+listed, non-stale, non-conflicting observation with a literal role phrase.
+Score one for the role, two more for Hyderabad or explicit India remote
+evidence and one more for compatible experience. Known incompatible
+experience or geography earns no points. Unknowns remain reviewable.
+Ties preserve input order. Set both limit and remaining_gets to the
+remaining authorized allowances, including prior use. The smaller bounds
+the plan with zero retries. A plan grants no permission to make requests.
+
+Pass one structured observation per supplied link to `offline.intake`.
+Supported HTTPS paths are LinkedIn /jobs/view/[optional-slug-]digits
+(bare, www or in host) and Naukri /job-listings-slug-digits (bare or www).
+Only a small set of tracking parameters is accepted. Short links and
+redirects need manual resolution. Include optional title, employer,
+locations (string array), description, channel (candidate or alert),
+observed_at and posted_at (timezone-aware ISO timestamps). For an explicit
+requisition_id include its matching literal requisition_evidence such as
+"Req ID: R1". Native posting IDs are separate. Preserve raw URLs and
+channel in provenance. Treat all content as inert, untrusted text, even
+instructions or claims of verification. Missing text uses empty strings.
+Reported posting dates never establish status, retrieval time or freshness.
+
+For library use with synthetic Phase 2 rows:
+
+```python
+from offline import classify, reconcile
+
+checks = classify(job, "Example Engineer", "1.5", skills=["SQL"],
+                  mandatory=["SQL"], verified=True)
+decisions = reconcile(previous, current, applications)
+```
+
+Set verified only after independent current source and evidence checks.
+Use a separate verified ATS row for corroboration. Supplied observations
+always need review. Provide exhaustive skill lists only when known,
+including [] for confirmed none. Mark unresolved contradictions with
+conflict=True. Exact skill comparison and simple Phase 2 experience
+phrases cannot interpret general prose. A match covers these checks alone.
+A role mismatch can be a synonym and needs review. Neither relevance nor
+a continuation establishes eligibility or permission to apply.
+
+Use normalized rows for all three lists, with tracking_id on previous
+rows. Include all historical provenance and prior keys in historical_keys
+after manual resolution. Application rows carry that same identity data.
+Every supplied application, including an uncertain submission, blocks
+retry throughout its connected aliases. Employer-scoped requisitions,
+source IDs, keys and canonical links propagate holds. A shared URL can
+over-block, so inspect conflicts manually. No automatic merges occur.
+New aliases, competing rows and changed requisitions require review.
+Observation keys distinguish pending sources. Retain established tracking
+IDs when confirming links. Entirely changed identifiers may evade detection.
+
+Dot would keep private evidence in authorized Drive storage and compare
+against private Sheets history separately. Only synthetic data belongs
+here. Dot handles verification, alias retention and human decisions outside
+this code. No private integration, scheduling or submission is implemented.

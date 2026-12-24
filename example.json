@@ -1,0 +1,16 @@
+{
+  "plan": {
+    "role": "Example Engineer", "years": 1.5, "limit": 1, "remaining_gets": 1,
+    "boards": [
+      {"employer": "Synthetic A", "source": "lever", "board": "synthetic-a",
+       "evidence_url": "https://jobs.lever.co/synthetic-a"},
+      {"employer": "Synthetic B", "source": "greenhouse", "board": "synthetic-b",
+       "evidence_url": "https://boards.greenhouse.io/synthetic-b"}
+    ]
+  },
+  "observations": [
+    {"url": "https://www.linkedin.com/jobs/view/123"},
+    {"url": "https://www.naukri.com/job-listings-example-456", "channel": "alert",
+     "description": "Example opening", "observed_at": "2025-01-01T00:00:00Z"}
+  ]
+}
