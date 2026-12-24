@@ -1,0 +1,98 @@
+{
+  "plan": {
+    "role": "Example Engineer",
+    "years": 1.5,
+    "limit": 1,
+    "remaining_gets": 1,
+    "boards": [
+      {
+        "employer": "Synthetic A",
+        "source": "lever",
+        "board": "synthetic-a",
+        "evidence_url": "https://jobs.lever.co/synthetic-a"
+      },
+      {
+        "employer": "Synthetic B",
+        "source": "greenhouse",
+        "board": "synthetic-b",
+        "evidence_url": "https://boards.greenhouse.io/synthetic-b"
+      }
+    ]
+  },
+  "observations": [
+    {
+      "url": "https://www.linkedin.com/jobs/view/123"
+    },
+    {
+      "channel": "alert",
+      "description": "Example opening",
+      "observed_at": "2025-01-01T00:00:00Z",
+      "platform": "naukri"
+    }
+  ],
+  "criteria": {
+    "role": "Example Engineer",
+    "years": 1.5,
+    "skills": [
+      "SQL"
+    ]
+  },
+  "previous": [
+    {
+      "tracking_id": "synthetic-history",
+      "observation": {
+        "url": "https://www.naukri.com/job-listings-test-456"
+      },
+      "aliases": [
+        {
+          "url": "https://www.linkedin.com/jobs/view/123"
+        }
+      ]
+    }
+  ],
+  "applications": [
+    {
+      "observation": {
+        "url": "https://www.naukri.com/job-listings-test-456"
+      },
+      "submission": "applied"
+    }
+  ],
+  "current": [
+    {
+      "id": "[\"lever\",\"demo\",\"1\"]",
+      "source": "lever",
+      "board": "demo",
+      "posting_id": "1",
+      "requisition_id": "R1",
+      "url": "https://jobs.lever.co/demo/1",
+      "title": "Example Engineer",
+      "employer": "Synthetic",
+      "locations": [
+        "Hyderabad"
+      ],
+      "remote_country_restrictions": null,
+      "workplace": null,
+      "description": "1\u20133 years of experience",
+      "source_timestamps": {},
+      "observed_status": "listed",
+      "location_conflict": false,
+      "retrieved_at": "2025-01-01T00:00:00Z",
+      "provenance": [
+        {
+          "id": "[\"lever\",\"demo\",\"1\"]",
+          "requisition_id": "R1",
+          "endpoint": "https://api.lever.co/v0/postings/demo?mode=json",
+          "url": "https://jobs.lever.co/demo/1",
+          "retrieved_at": "2025-01-01T00:00:00Z"
+        }
+      ],
+      "tracking_id": "[\"v1\",\"synthetic\",\"req\",\"R1\"]",
+      "verified": true,
+      "stale": false,
+      "mandatory": [
+        "SQL"
+      ]
+    }
+  ]
+}
